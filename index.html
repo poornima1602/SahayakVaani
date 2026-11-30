@@ -1,0 +1,115 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SahayakVaani</title>
+<style>
+:root{--bg:#f6f8f7;--card:#fff;--tx:#17251f;--mut:#5d6e66;--g:#1f8a5b;--r:#c62828;--o:#e08a00;--bd:#dfe6e2}
+@media(prefers-color-scheme:dark){:root{--bg:#101714;--card:#1a2420;--tx:#e8f0ec;--mut:#98aaa1;--bd:#2b3a34}}
+*{box-sizing:border-box}body{margin:0;font:16px system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+main{max-width:760px;margin:auto;padding:16px}h1{margin:0 0 4px}h2{font-size:1.05rem;margin:0 0 8px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px;margin:12px 0}
+textarea{width:100%;min-height:110px;font:inherit;padding:10px;border-radius:8px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);margin-top:8px}
+select,input{font:inherit;padding:8px;border-radius:8px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);width:100%}
+button{font:inherit;padding:10px 16px;border:0;border-radius:8px;background:var(--g);color:#fff;cursor:pointer;margin:4px 4px 0 0}
+button:disabled{opacity:.4;cursor:not-allowed}button.sec{background:var(--mut)}button.red{background:var(--r)}
+.alert{background:var(--r);color:#fff;border-radius:10px;padding:12px;margin:10px 0}
+.row{display:grid;grid-template-columns:140px 1fr;gap:6px;margin:6px 0;align-items:center}
+.tag{padding:2px 8px;border-radius:99px;font-size:.8rem;color:#fff}
+.overdue{background:var(--r)}.today{background:var(--o)}.upcoming{background:var(--g)}
+.muted{color:var(--mut);font-size:.9rem}li{margin:6px 0}
+.rec{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--r);margin-right:6px;animation:b 1s infinite}
+@keyframes b{50%{opacity:.2}}
+</style></head><body><main>
+<h1>🎙️ SahayakVaani</h1>
+<div class="muted">Press Start, speak the whole visit, press Stop. Details fill in live. Works with Wispr Flow too.</div>
+
+<div class="card">
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <select id="lang" style="width:auto"><option value="hi-IN">हिन्दी</option><option value="mr-IN">मराठी</option><option value="en-IN">English</option></select>
+    <button id="start">🎤 Start recording</button>
+    <button id="stop" class="red" disabled>⏹ Stop</button>
+    <span id="status" class="muted"></span>
+  </div>
+  <textarea id="txt" placeholder="Your speech appears here. You can also dictate with Wispr Flow or type. e.g. Sunita Patil, 7 months pregnant, BP 130/90, iron tablets given, next visit after 15 days"></textarea>
+</div>
+
+<div class="card">
+  <h2>Visit details (live)</h2><div id="alerts"></div><div id="fields" class="muted">Start speaking…</div>
+  <button id="save" disabled>💾 Save visit</button>
+  <button id="speak" class="sec" disabled>🔊 Read back</button>
+  <button id="clear" class="sec">Clear</button>
+  <div class="muted" style="margin-top:6px">Mistake? Just say it again later ("BP 120/80", the newest value wins) or edit any field by hand.</div>
+</div>
+
+<div class="card"><h2>⏰ Follow-up reminders</h2><ul id="rem" style="padding-left:18px;margin:0"></ul></div>
+<div class="card"><h2>Saved visits</h2><ul id="list" style="padding-left:18px;margin:0"></ul></div>
+
+<script>
+const $=id=>document.getElementById(id);
+let cur=null,overrides={},finalText='',rec=null,recording=false,alerted=false,timer=null;
+const L=()=>$('lang').value.slice(0,2);
+function speak(t){speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang=$('lang').value;speechSynthesis.speak(u)}
+const T={
+ en:{p:'Patient',m:'months pregnant',bp:'BP',med:'Medicines given',nv:'Next visit',al:'Warning. High risk. Please refer this patient to the nearest Primary Health Centre.',due:'Reminder: visit due for'},
+ hi:{p:'मरीज़',m:'महीने की गर्भवती',bp:'बीपी',med:'दी गई दवाइयाँ',nv:'अगली विज़िट',al:'सावधान। खतरे का संकेत है। कृपया मरीज़ को नज़दीकी प्राथमिक स्वास्थ्य केंद्र भेजें।',due:'याद दिलाना: आज मुलाक़ात है'},
+ mr:{p:'रुग्ण',m:'महिन्यांची गरोदर',bp:'बीपी',med:'दिलेली औषधे',nv:'पुढील भेट',al:'सावधान. धोक्याचे लक्षण आहे. कृपया रुग्णाला जवळच्या प्राथमिक आरोग्य केंद्रात पाठवा.',due:'आठवण: आज भेट आहे'}};
+function msg(f){const t=T[L()];let s=`${t.p} ${f.name||'?'}. `;
+ if(f.pregnancy_months)s+=`${f.pregnancy_months} ${t.m}. `;
+ if(f.bp_sys)s+=`${t.bp} ${f.bp_sys} / ${f.bp_dia}. `;
+ if(f.meds.length||f.vaccines.length)s+=`${t.med}: ${[...f.meds,...f.vaccines].join(', ')}. `;
+ if(f.next_visit)s+=`${t.nv} ${f.next_visit}. `;return s}
+
+async function refresh(){
+ const text=$('txt').value.trim();
+ if(!text){cur=null;render();return}
+ const r=await fetch('/api/parse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,overrides})});
+ cur=await r.json();render();
+ if(cur.refer&&!alerted){alerted=true;speak(T[L()].al)}
+ if(!cur.refer)alerted=false}
+function schedule(){clearTimeout(timer);timer=setTimeout(refresh,350)}
+
+function render(){const f=cur,box=$('fields');
+ $('save').disabled=$('speak').disabled=!f;
+ if(!f){$('alerts').innerHTML='';box.className='muted';box.textContent='Start speaking…';return}
+ $('alerts').innerHTML=f.refer?`<div class="alert">⚠️ ${f.flags.join(', ')} — refer to nearest PHC. <a style="color:#fff" target="_blank" href="https://www.google.com/maps/search/primary+health+centre+near+me">Find PHC</a></div>`:'';
+ if(box.contains(document.activeElement))return; // don't disturb manual editing
+ const row=(l,k,type='text')=>`<div class="row"><span>${l}</span><input type="${type}" data-k="${k}" value="${f[k]??''}"></div>`;
+ box.className='';
+ box.innerHTML=row('Name','name')+`<div class="row"><span>Type</span><span>${f.type}</span></div>`+row('Months pregnant','pregnancy_months','number')+row('BP systolic','bp_sys','number')+row('BP diastolic','bp_dia','number')+`<div class="row"><span>Medicines</span><input data-k="meds" value="${[...f.meds,...f.vaccines].join(', ')}"></div>`+row('Next visit','next_visit','date');
+ box.querySelectorAll('input').forEach(i=>i.onchange=()=>{const k=i.dataset.k,v=i.value;
+  if(k==='meds'){overrides.meds=v.split(',').map(s=>s.trim()).filter(Boolean);overrides.vaccines=[]}
+  else overrides[k]=i.type==='number'?(v?+v:null):v;
+  i.blur();refresh()})}
+
+$('txt').addEventListener('input',()=>{finalText=$('txt').value;schedule()});
+
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+function begin(){
+ rec=new SR();rec.lang=$('lang').value;rec.continuous=true;rec.interimResults=true;
+ rec.onresult=e=>{let interim='';
+  for(let i=e.resultIndex;i<e.results.length;i++){const tr=e.results[i][0].transcript;
+   if(e.results[i].isFinal)finalText+=(finalText&&!/\s$/.test(finalText)?' ':'')+tr.trim();else interim+=tr}
+  $('txt').value=finalText+(interim?(finalText?' ':'')+interim:'');schedule()};
+ rec.onerror=e=>{if(e.error==='not-allowed'||e.error==='service-not-allowed'){recording=false;ui();alert('Microphone blocked. Allow mic access for localhost.')}};
+ rec.onend=()=>{if(recording)try{begin()}catch(_){setTimeout(()=>recording&&begin(),300)}}; // Chrome stops on silence: restart
+ rec.start()}
+function ui(){$('start').disabled=recording;$('stop').disabled=!recording;
+ $('status').innerHTML=recording?'<span class="rec"></span>Recording… keep talking':''}
+$('start').onclick=()=>{if(!SR)return alert('Browser mic not supported. Use Chrome/Edge, or dictate into the box with Wispr Flow.');
+ finalText=$('txt').value;recording=true;ui();begin()};
+$('stop').onclick=()=>{recording=false;ui();try{rec.stop()}catch(_){};setTimeout(refresh,400)};
+$('speak').onclick=()=>cur&&speak(msg(cur)+(cur.refer?' '+T[L()].al:''));
+function reset(){recording=false;try{rec&&rec.stop()}catch(_){};ui();finalText='';overrides={};cur=null;alerted=false;$('txt').value='';render()}
+$('clear').onclick=reset;
+$('save').onclick=async()=>{if(!cur)return;
+ await fetch('/api/visits',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(cur)});
+ if(cur.refer)speak(T[L()].al);reset();load()};
+
+async function load(){
+ const rem=await (await fetch('/api/reminders')).json();
+ $('rem').innerHTML=rem.map(x=>`<li><span class="tag ${x.status}">${x.status}</span> <b>${x.name}</b> – ${x.next_visit} <span class="muted">${x.type}${x.refer?' ⚠️':''}</span></li>`).join('')||'<span class="muted">None yet</span>';
+ window._due=rem.filter(x=>x.status!=='upcoming');
+ const v=await (await fetch('/api/visits')).json();
+ $('list').innerHTML=v.map(x=>`<li><b>${x.name}</b> (${x.saved}) ${x.bp_sys?`BP ${x.bp_sys}/${x.bp_dia}`:''} ${[...x.meds,...x.vaccines].join(', ')} ${x.refer?'<span class="tag overdue">REFER</span>':''}</li>`).join('')||'<span class="muted">None yet</span>'}
+load();
+document.addEventListener('click',()=>{if(window._due&&window._due.length&&!window._said){window._said=1;speak(T[L()].due+' '+window._due.map(x=>x.name).join(', '))}},{once:true});
+</script></main></body></html>
